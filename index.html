@@ -576,7 +576,7 @@ function renderQuestion(s) {
         const badEmail = s.fields.find(f => f.type === "email" && A()[f.id] && !isEmail(A()[f.id]));
         if (badEmail) { err.textContent = "Please check the email address, or leave it empty."; return; }
         go(1);
-      } }, state.step === SCREENS.length - 2 ? "See your brief" : "Continue"))
+      } }, state.step === SCREENS.length - 2 ? "Finish" : "Continue"))
   );
 }
 
@@ -788,24 +788,28 @@ function renderSummary() {
     ))
   );
 
-  const status = el("div", { class: "status noprint", role: "status" },
-    state.submitted ? `Sent on ${new Date(state.submitted).toLocaleDateString("en-GB")}. You can send it again if you change anything.` : "");
+  // Answers are sent automatically when the client lands here (see autoSend).
+  // The status line sits at the top so nobody has to scroll to see it.
+  const status = el("div", { class: "status noprint", role: "status" });
+  const retry = el("button", { class: "btn-primary", style: "display:none",
+    onclick: () => doSubmit(status, retry) }, "Try sending again");
 
   put(
     header(),
     el("div", { class: "noprint" },
       el("div", { class: "sec-title" }, "Your brief"),
       el("h2", { class: "q" }, "Thank you. Here is what you told us."),
-      el("p", { class: "help" }, "Read it through, go back to change anything, then send it to us. You can also keep a copy as a PDF.")),
+      status,
+      el("div", { class: "noprint", style: "margin-top:12px" }, retry),
+      el("p", { class: "help" }, "This is what you chose. If you go back and change anything, the update is sent when you return here. You can also keep a copy as a PDF.")),
     brief,
     el("div", { class: "actions noprint" },
-      el("button", { class: "btn-primary", onclick: e => doSubmit(e.currentTarget, status) }, "Send to BLIS"),
       el("button", { class: "btn", onclick: () => copyBrief(status) }, "Copy"),
       el("button", { class: "btn", onclick: () => window.print() }, "Download PDF"),
       el("button", { class: "btn", onclick: () => go(-1) }, "Back")),
-    status,
     CONFIG.contactLine ? el("p", { class: "contact noprint" }, CONFIG.contactLine) : null
   );
+  autoSend(status, retry);
 }
 
 /* Only allow http(s) links in the brief */
@@ -886,23 +890,48 @@ async function submitAnswers(data) {
   }
 }
 
-async function doSubmit(btn, status) {
-  // Copy of the answers with photos replaced by a note
+/* Answers as sent: photos replaced by a note */
+function answersForSending() {
   const answers = {};
   for (const [k, v] of Object.entries(A())) {
     answers[k] = /^ref\dImg$/.test(k) ? (v ? "photo uploaded, see client PDF" : "") : v;
   }
+  return answers;
+}
+
+/* Send automatically on reaching the brief, but only if these exact
+   answers have not been sent already (so a reload or Back and forward
+   without changes does not send a duplicate). */
+let sending = false;
+function autoSend(status, retry) {
+  const key = JSON.stringify(answersForSending());
+  if (state.sentKey === key) {
+    status.textContent = "Sent. Thank you, we will read this before we meet.";
+    return;
+  }
+  doSubmit(status, retry);
+}
+
+async function doSubmit(status, retry) {
+  if (sending) return;
+  sending = true;
+  const answers = answersForSending();
   const data = { submittedAt: new Date().toISOString(), startedAt: state.started, answers, brief: briefText() };
 
-  btn.disabled = true;
-  status.textContent = "Sending";
+  retry.style.display = "none";
+  status.textContent = "Sending your answers to BLIS";
   const r = await submitAnswers(data);
-  btn.disabled = false;
+  sending = false;
 
   if (r.ok) {
-    state.submitted = data.submittedAt; save();
+    state.submitted = data.submittedAt;
+    state.sentKey = JSON.stringify(answers);
+    save();
     status.textContent = "Sent. Thank you, we will read this before we meet.";
-  } else if (r.reason === "not-configured") {
+    return;
+  }
+  retry.style.display = "";
+  if (r.reason === "not-configured") {
     status.textContent = "Sending is not set up yet. Please use Copy or Download PDF and share it with us directly.";
   } else {
     status.textContent = r.reason === "network"

@@ -489,6 +489,9 @@ function el(tag, attrs, ...kids) {
 
 const app = document.getElementById("app");
 
+/* Append children to the page, skipping empty (null/false) entries */
+function put(...kids) { app.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false)); }
+
 /* ==================================================================
    RENDER
    ================================================================== */
@@ -510,7 +513,7 @@ function go(delta) {
 /* ---------- Welcome ---------- */
 function renderWelcome() {
   const hasProgress = Object.keys(A()).length > 0;
-  app.append(
+  put(
     el("div", { class: "welcome" },
       el("img", { src: LOGO, alt: "Better Life Innovation Studios" }),
       el("h1", {}, "Before we meet"),
@@ -556,7 +559,7 @@ function renderQuestion(s) {
   };
   draw();
 
-  app.append(
+  put(
     header(),
     el("div", {},
       s.sec ? el("div", { class: "sec-num" }, s.sec) : null,
@@ -570,10 +573,15 @@ function renderQuestion(s) {
       el("button", { class: "btn-primary", onclick: () => {
         const missing = s.fields.find(f => f.required && isEmpty(A()[f.id]));
         if (missing) { err.textContent = missing.type === "multi" ? "Please choose at least one." : (missing.type === "single" ? "Please choose one." : "Please fill this in to continue."); return; }
+        const badEmail = s.fields.find(f => f.type === "email" && A()[f.id] && !isEmail(A()[f.id]));
+        if (badEmail) { err.textContent = "Please check the email address, or leave it empty."; return; }
         go(1);
       } }, state.step === SCREENS.length - 2 ? "See your brief" : "Continue"))
   );
 }
+
+/* Simple email check, the same rule Formspree applies to its email field */
+const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(v || "").trim());
 
 function isEmpty(v) {
   return v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0)
@@ -783,7 +791,7 @@ function renderSummary() {
   const status = el("div", { class: "status noprint", role: "status" },
     state.submitted ? `Sent on ${new Date(state.submitted).toLocaleDateString("en-GB")}. You can send it again if you change anything.` : "");
 
-  app.append(
+  put(
     header(),
     el("div", { class: "noprint" },
       el("div", { class: "sec-title" }, "Your brief"),
@@ -853,7 +861,10 @@ async function submitAnswers(data) {
   const payload = {
     _subject: `BLIS questionnaire: ${data.answers.name || "New client"}`,
     name: data.answers.name || "",
-    email: data.answers.email || "",          // Formspree uses this as reply-to
+    // Formspree rejects the whole submission if "email" is not a valid
+    // address, so anything else goes in a separate field.
+    email: isEmail(data.answers.email) ? data.answers.email.trim() : "",
+    email_as_typed: isEmail(data.answers.email) ? "" : (data.answers.email || ""),
     phone: data.answers.phone || "",
     brief: data.brief,                        // the full brief as plain text
     answers_json: JSON.stringify(data.answers)
@@ -864,7 +875,12 @@ async function submitAnswers(data) {
       headers: { "Content-Type": "application/json", "Accept": "application/json" },
       body: JSON.stringify(payload)
     });
-    return { ok: res.ok, status: res.status };
+    let detail = "";
+    if (!res.ok) {
+      try { const j = await res.json(); detail = (j.errors || []).map(e => e.message).join(", ") || j.error || ""; } catch (e) {}
+      console.warn("Formspree rejected the submission", res.status, detail);
+    }
+    return { ok: res.ok, status: res.status, detail };
   } catch (e) {
     return { ok: false, reason: "network" };
   }
@@ -889,7 +905,9 @@ async function doSubmit(btn, status) {
   } else if (r.reason === "not-configured") {
     status.textContent = "Sending is not set up yet. Please use Copy or Download PDF and share it with us directly.";
   } else {
-    status.textContent = "That did not go through. Please check your connection and try again, or use Copy or Download PDF.";
+    status.textContent = r.reason === "network"
+      ? "That did not go through. Please check your connection and try again, or use Copy or Download PDF."
+      : "That did not go through" + (r.detail ? ` (${r.detail})` : "") + ". Please try again, or use Copy or Download PDF.";
   }
 }
 
